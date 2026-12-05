@@ -11,8 +11,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Build sqlx query macros from the committed .sqlx/ metadata, not a live DB.
-  SQLX_OFFLINE: "true"
 
 jobs:
   rust:
@@ -33,6 +31,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
+      # Used by #[sqlx::test], which creates a fresh migrated database per test.
       DATABASE_URL: postgres://nexa:nexa@localhost:5432/nexa
     steps:
       - uses: actions/checkout@v7

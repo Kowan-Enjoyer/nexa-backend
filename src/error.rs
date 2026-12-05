@@ -3,7 +3,8 @@
 
 use axum::{
     Json,
-    http::StatusCode,
+    extract::rejection::JsonRejection,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
@@ -40,6 +41,46 @@ impl AppError {
             "The requested resource was not found.",
         )
     }
+}
+
+/// axum's own JSON rejections are plain text; convert them so every API error
+/// has the same shape.
+impl From<JsonRejection> for AppError {
+    fn from(rejection: JsonRejection) -> Self {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Self::client(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request_too_large",
+                "The request is too large.",
+            )
+        } else {
+            tracing::debug!(%rejection, "rejected JSON body");
+            Self::client(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                "The request body must be valid JSON in the expected format.",
+            )
+        }
+    }
+}
+
+/// A `429` in the standard error format, with `Retry-After`.
+pub fn rate_limited(retry_after_secs: u64) -> Response {
+    let unit = if retry_after_secs == 1 {
+        "second"
+    } else {
+        "seconds"
+    };
+    let mut response = AppError::client(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        format!("Too many requests. Try again in {retry_after_secs} {unit}."),
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, retry_after_secs.into());
+    response
 }
 
 #[derive(Serialize)]

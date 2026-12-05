@@ -18,7 +18,7 @@ pub fn build_app(state: AppState) -> Router {
     let config = state.config.clone();
     let router = Router::new()
         .route("/health", get(health))
-        .merge(tools::router())
+        .merge(tools::router(&config))
         .fallback(not_found)
         .with_state(state);
     http::apply_layers(router, &config)

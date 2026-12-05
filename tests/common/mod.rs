@@ -2,24 +2,28 @@
 //! module separately and may not use every helper, hence `allow(dead_code)`.
 #![allow(dead_code)]
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     Router,
     body::{Body, Bytes},
-    http::{HeaderMap, Request, StatusCode},
+    extract::ConnectInfo,
+    http::{HeaderMap, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
 use nexa_backend::{build_app, config::Config, state::AppState};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 
 pub const FRONTEND_ORIGIN: &str = "http://localhost:3000";
+pub const SHORT_BASE: &str = "https://nxa.test";
 
 pub fn test_config() -> Config {
     Config::from_lookup(|key| match key {
         "DATABASE_URL" => Some("postgres://nexa:nexa@localhost:5432/nexa".to_owned()),
-        "CORS_ALLOWED_ORIGINS" => Some(FRONTEND_ORIGIN.to_owned()),
+        "CORS_ALLOWED_ORIGINS" | "FRONTEND_URL" => Some(FRONTEND_ORIGIN.to_owned()),
+        "SHORT_LINK_BASE_URL" => Some(SHORT_BASE.to_owned()),
+        "BLOCKED_LINK_HOSTS" => Some("api.nxa.test".to_owned()),
         _ => None,
     })
     .expect("test config is valid")
@@ -32,10 +36,36 @@ pub fn test_app() -> Router {
     let db = PgPoolOptions::new()
         .connect_lazy(&config.database_url)
         .expect("database URL parses");
+    app_with_db(db)
+}
+
+/// Builds the app on a real pool, e.g. the one `#[sqlx::test]` provides.
+pub fn app_with_db(db: PgPool) -> Router {
     build_app(AppState {
-        config: Arc::new(config),
+        config: Arc::new(test_config()),
         db,
     })
+}
+
+pub fn get(uri: &str) -> Request<Body> {
+    Request::get(uri).body(Body::empty()).unwrap()
+}
+
+/// A JSON POST from `127.0.0.1`. The per-IP rate limiter needs the peer
+/// address, which `main.rs` provides through `ConnectInfo`.
+pub fn post_json(uri: &str, body: impl Into<Body>) -> Request<Body> {
+    post_json_from(uri, body, [127, 0, 0, 1])
+}
+
+pub fn post_json_from(uri: &str, body: impl Into<Body>, ip: [u8; 4]) -> Request<Body> {
+    let mut request = Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body.into())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from((ip, 40_000))));
+    request
 }
 
 pub struct TestResponse {
@@ -47,6 +77,18 @@ pub struct TestResponse {
 impl TestResponse {
     pub fn json(&self) -> serde_json::Value {
         serde_json::from_slice(&self.body).expect("response body is JSON")
+    }
+
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).expect("response body is UTF-8")
+    }
+
+    pub fn header(&self, name: impl header::AsHeaderName) -> &str {
+        self.headers
+            .get(name)
+            .expect("header present")
+            .to_str()
+            .expect("header is ASCII")
     }
 }
 
