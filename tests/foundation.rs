@@ -4,12 +4,8 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
-use common::{FRONTEND_ORIGIN, send, test_app};
+use common::{FRONTEND_ORIGIN, get, send, test_app};
 use serde_json::json;
-
-fn get(uri: &str) -> Request<Body> {
-    Request::get(uri).body(Body::empty()).unwrap()
-}
 
 #[tokio::test]
 async fn health_returns_ok_json() {

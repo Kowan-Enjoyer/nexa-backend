@@ -1,14 +1,23 @@
-//! Cross-cutting HTTP middleware: request IDs, logging, security headers, CORS
-//! and the default body limit.
+//! Cross-cutting HTTP middleware: request IDs, logging, security headers, CORS,
+//! the default body limit and per-IP rate limiting.
 
-use std::time::Duration;
+use std::{net::IpAddr, sync::Arc, time::Duration};
 
+use anyhow::anyhow;
 use axum::{
     Router,
+    body::Body,
     extract::DefaultBodyLimit,
     http::{HeaderValue, Method, Request, header},
+    response::{IntoResponse, Response},
 };
+use governor::middleware::NoOpMiddleware;
 use tower::ServiceBuilder;
+use tower_governor::{
+    GovernorError, GovernorLayer,
+    governor::GovernorConfigBuilder,
+    key_extractor::{KeyExtractor, PeerIpKeyExtractor, SmartIpKeyExtractor},
+};
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
@@ -17,10 +26,13 @@ use tower_http::{
 };
 use tracing::Level;
 
-use crate::config::Config;
+use crate::{
+    config::{Config, RateLimit},
+    error::{AppError, rate_limited},
+};
 
 /// Body limit for every route unless a route raises it explicitly
-/// (upload routes will, in a later phase).
+/// (file upload routes will need more).
 pub const DEFAULT_BODY_LIMIT_BYTES: usize = 64 * 1024;
 
 pub fn apply_layers(router: Router, config: &Config) -> Router {
@@ -61,6 +73,74 @@ fn cors(config: &Config) -> CorsLayer {
         .allow_origin(AllowOrigin::list(config.cors_allowed_origins.clone()))
         .allow_methods([Method::GET, Method::POST])
         .allow_headers([header::CONTENT_TYPE])
-        .expose_headers([header::CONTENT_DISPOSITION])
+        // Retry-After lets the frontend say how long to wait after a 429.
+        .expose_headers([header::CONTENT_DISPOSITION, header::RETRY_AFTER])
         .max_age(Duration::from_secs(60 * 60))
+}
+
+/// Identifies clients by IP for rate limiting. Uses the TCP peer address
+/// unless `TRUST_PROXY_HEADERS` is on, in which case `X-Forwarded-For` and
+/// friends win. Those headers are client-controlled unless a proxy overwrites
+/// them, so trusting them anywhere else would let anyone dodge the limit.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientIp {
+    trust_proxy_headers: bool,
+}
+
+impl KeyExtractor for ClientIp {
+    type Key = IpAddr;
+
+    fn extract<T>(&self, req: &Request<T>) -> Result<IpAddr, GovernorError> {
+        if self.trust_proxy_headers {
+            SmartIpKeyExtractor.extract(req)
+        } else {
+            PeerIpKeyExtractor.extract(req)
+        }
+    }
+}
+
+pub type RateLimitLayer = GovernorLayer<ClientIp, NoOpMiddleware, Body>;
+
+/// A per-IP rate limiter for one group of routes. Rejections use the standard
+/// JSON error format with a `Retry-After` header.
+///
+/// Needs `ConnectInfo<SocketAddr>` on requests (`main.rs` serves with
+/// `into_make_service_with_connect_info`); without it every request fails with 500.
+pub fn rate_limit(limit: RateLimit, trust_proxy_headers: bool) -> RateLimitLayer {
+    let config = GovernorConfigBuilder::default()
+        .key_extractor(ClientIp {
+            trust_proxy_headers,
+        })
+        .per_second(limit.refill_secs.get())
+        .burst_size(limit.burst.get())
+        .finish()
+        .expect("burst and refill are non-zero");
+
+    // The limiter keeps one entry per IP it has seen. Drop idle ones now and
+    // then; the task ends on its own once the limiter is dropped.
+    let limiter = Arc::downgrade(config.limiter());
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                let Some(limiter) = limiter.upgrade() else {
+                    break;
+                };
+                limiter.retain_recent();
+                limiter.shrink_to_fit();
+            }
+        });
+    }
+
+    GovernorLayer::new(config).error_handler(rate_limit_error)
+}
+
+fn rate_limit_error(error: GovernorError) -> Response {
+    match error {
+        // governor rounds the wait down to whole seconds; round up instead so
+        // a client that waits exactly that long isn't rejected again.
+        GovernorError::TooManyRequests { wait_time, .. } => rate_limited(wait_time + 1),
+        other => AppError::Internal(anyhow!("rate limiter failed: {other}")).into_response(),
+    }
 }

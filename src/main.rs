@@ -32,7 +32,7 @@ async fn main() -> anyhow::Result<()> {
 
     axum::serve(
         listener,
-        // Connection info is needed by the per-IP rate limiter (Phase 3).
+        // The per-IP rate limiter reads the client address from ConnectInfo.
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
