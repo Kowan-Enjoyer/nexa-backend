@@ -1,0 +1,23 @@
+# Local development database only. The backend itself runs with `cargo run`.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: nexa
+      POSTGRES_PASSWORD: nexa
+      POSTGRES_DB: nexa
+    ports:
+      # Host port 5433, not 5432, so it can't clash with a Postgres already
+      # installed on the machine. Bound to localhost only.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      # Postgres 18+ images keep data under /var/lib/postgresql (not .../data).
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexa -d nexa"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
