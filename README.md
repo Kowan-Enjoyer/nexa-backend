@@ -30,6 +30,20 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 ```
 
+Tests in modules named `db` use `#[sqlx::test]`, which creates a fresh, migrated database per test, so they need Postgres running and `DATABASE_URL` set (as in `.env.example`). Without a database, run the rest with `cargo test -- --skip db::`.
+
+SQL queries are checked at runtime, not at compile time, so building needs no database. The `db` tests cover every query.
+
+## Database
+
+New migration: `cargo sqlx migrate add --sequential <name>` (needs `cargo install sqlx-cli --no-default-features --features rustls,postgres --version 0.9.1`). Migrations never change once merged; add a new one instead.
+
+Take a short link down (it then answers 410 Gone):
+
+```sql
+UPDATE links SET disabled_at = now() WHERE code = 'aB3xK9q';
+```
+
 ## Configuration
 
 All settings come from environment variables; see `.env.example`. The server validates them at startup and lists every missing or invalid variable at once.
@@ -44,9 +58,11 @@ src/
 ├── error.rs      # AppError → { "error", "code" } JSON responses
 ├── state.rs      # AppState shared by handlers
 ├── db.rs         # Postgres pool and migrations
-├── http.rs       # middleware: request IDs, logging, CORS, headers, body limit
+├── http.rs       # middleware: request IDs, logging, CORS, headers, body limit, rate limiting
 ├── telemetry.rs  # logging setup
 └── tools/        # one module per tool, registered in tools/mod.rs
+    └── shortener/  # handlers, code generation, URL validation, queries, HTML error pages
+migrations/       # SQL migrations, applied at startup
 tests/            # integration tests
 ```
 
@@ -55,5 +71,10 @@ tests/            # integration tests
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Liveness check: `200 {"status":"ok"}` |
+| `POST` | `/api/links` | Body `{"url": "https://..."}` → `201 {"code", "short_url", "url"}`. Rate-limited per IP |
+| `GET` | `/{code}` | `302` to the link's target; HTML `404` (unknown) or `410` (disabled) |
+| `GET` | `/` | `302` to the website (`FRONTEND_URL`) |
 
-Errors are always JSON: `{ "error": "message", "code": "stable_code" }`.
+API errors are always JSON: `{ "error": "message", "code": "stable_code" }`. A `429` also carries `Retry-After` (seconds).
+
+Links are refused (`400 invalid_url`) unless they are `http(s)`, at most 2048 characters, without a username or password, and point to a public host. That rules out `localhost`, private and link-local IPs, single-label names, and this service's own hosts.
