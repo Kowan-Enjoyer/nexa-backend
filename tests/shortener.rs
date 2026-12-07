@@ -11,6 +11,10 @@ fn link_body(url: &str) -> String {
     json!({ "url": url }).to_string()
 }
 
+fn alias_body(url: &str, alias: &str) -> String {
+    json!({ "url": url, "alias": alias }).to_string()
+}
+
 #[tokio::test]
 async fn rejects_dangerous_and_invalid_urls_with_json_400() {
     for url in [
@@ -29,8 +33,40 @@ async fn rejects_dangerous_and_invalid_urls_with_json_400() {
 }
 
 #[tokio::test]
+async fn rejects_bad_custom_endings_with_json_400_before_touching_the_database() {
+    for alias in [
+        "ab", "my link", "-start", "end_", "a/b", "café", "API", "health",
+    ] {
+        let res = send(
+            test_app(),
+            post_json("/api/links", alias_body("https://example.com/", alias)),
+        )
+        .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{alias:?}");
+        assert_eq!(res.json()["code"], "invalid_alias", "{alias:?}");
+        assert!(res.json()["error"].is_string());
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_url_is_reported_before_the_ending() {
+    let res = send(
+        test_app(),
+        post_json("/api/links", alias_body("javascript:alert(1)", "ab")),
+    )
+    .await;
+    assert_eq!(res.json()["code"], "invalid_url");
+}
+
+#[tokio::test]
 async fn malformed_json_gets_a_json_400_not_plain_text() {
-    for body in ["{not json", "{}", r#"{"url": 42}"#, ""] {
+    for body in [
+        "{not json",
+        "{}",
+        r#"{"url": 42}"#,
+        r#"{"url": "https://example.com/", "alias": 42}"#,
+        "",
+    ] {
         let res = send(test_app(), post_json("/api/links", body)).await;
         assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body:?}");
         assert_eq!(res.json()["code"], "invalid_json", "{body:?}");
@@ -80,7 +116,8 @@ async fn rate_limit_allows_a_burst_then_answers_json_429() {
 
 #[tokio::test]
 async fn paths_that_are_not_codes_get_html_404_without_a_database() {
-    for path in ["/favicon.ico", "/abc", "/aB3-K9q", "/aB3xK9qq"] {
+    let too_long = format!("/{}", "a".repeat(33));
+    for path in ["/favicon.ico", "/ab", "/a.b.c", "/caf%C3%A9", &too_long] {
         let res = send(test_app(), get(path)).await;
         assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}");
         assert!(res.header(header::CONTENT_TYPE).starts_with("text/html"));
@@ -139,6 +176,61 @@ mod db {
             codes.push(res.json()["code"].as_str().unwrap().to_owned());
         }
         assert_ne!(codes[0], codes[1]);
+    }
+
+    #[sqlx::test]
+    async fn custom_ending_becomes_the_short_link(pool: PgPool) {
+        let app = app_with_db(pool);
+        let res = send(
+            app.clone(),
+            post_json(
+                "/api/links",
+                alias_body("https://example.com/sale", "  Summer-Sale_2027 "),
+            ),
+        )
+        .await;
+        assert_eq!(res.status, StatusCode::CREATED);
+        let body = res.json();
+        assert_eq!(body["code"], "Summer-Sale_2027");
+        assert_eq!(body["short_url"], format!("{SHORT_BASE}/Summer-Sale_2027"));
+
+        let res = send(app.clone(), get("/Summer-Sale_2027")).await;
+        assert_eq!(res.status, StatusCode::FOUND);
+        assert_eq!(res.header(header::LOCATION), "https://example.com/sale");
+
+        // Codes are case-sensitive: a different case is a different link.
+        let res = send(app, get("/summer-sale_2027")).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test]
+    async fn a_taken_ending_gets_json_409(pool: PgPool) {
+        let app = app_with_db(pool);
+        let first = alias_body("https://example.com/one", "launch");
+        let res = send(app.clone(), post_json("/api/links", first)).await;
+        assert_eq!(res.status, StatusCode::CREATED);
+
+        let second = alias_body("https://example.com/two", "launch");
+        let res = send(app.clone(), post_json("/api/links", second)).await;
+        assert_eq!(res.status, StatusCode::CONFLICT);
+        assert_eq!(res.json()["code"], "alias_taken");
+
+        // The first link still goes where it went.
+        let res = send(app, get("/launch")).await;
+        assert_eq!(res.header(header::LOCATION), "https://example.com/one");
+    }
+
+    #[sqlx::test]
+    async fn a_blank_ending_gets_a_generated_code(pool: PgPool) {
+        let app = app_with_db(pool);
+        for body in [
+            alias_body("https://example.com/", "   "),
+            json!({ "url": "https://example.com/", "alias": null }).to_string(),
+        ] {
+            let res = send(app.clone(), post_json("/api/links", body)).await;
+            assert_eq!(res.status, StatusCode::CREATED);
+            assert_eq!(res.json()["code"].as_str().unwrap().len(), 7);
+        }
     }
 
     #[sqlx::test]

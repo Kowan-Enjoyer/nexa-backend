@@ -9,8 +9,22 @@ use sqlx::PgPool;
 /// is wrong.
 pub const MAX_CODE_ATTEMPTS: usize = 5;
 
-/// Stores a new link under a fresh code from `next_code` and returns the code.
+/// Stores a link under `code`. Returns `false` if the code is already taken.
 /// The primary key decides uniqueness, so concurrent requests can't race.
+pub async fn insert(db: &PgPool, code: &str, target_url: &str) -> anyhow::Result<bool> {
+    let inserted = sqlx::query_scalar::<_, String>(
+        "INSERT INTO links (code, target_url) VALUES ($1, $2) \
+         ON CONFLICT (code) DO NOTHING RETURNING code",
+    )
+    .bind(code)
+    .bind(target_url)
+    .fetch_optional(db)
+    .await
+    .context("could not insert link")?;
+    Ok(inserted.is_some())
+}
+
+/// Stores a new link under a fresh code from `next_code` and returns the code.
 pub async fn create(
     db: &PgPool,
     target_url: &str,
@@ -18,16 +32,7 @@ pub async fn create(
 ) -> anyhow::Result<String> {
     for _ in 0..MAX_CODE_ATTEMPTS {
         let code = next_code();
-        let inserted = sqlx::query_scalar::<_, String>(
-            "INSERT INTO links (code, target_url) VALUES ($1, $2) \
-             ON CONFLICT (code) DO NOTHING RETURNING code",
-        )
-        .bind(&code)
-        .bind(target_url)
-        .fetch_optional(db)
-        .await
-        .context("could not insert link")?;
-        if inserted.is_some() {
+        if insert(db, &code, target_url).await? {
             return Ok(code);
         }
         tracing::warn!(%code, "short code collision, retrying");
@@ -94,6 +99,30 @@ mod db {
         .await;
         assert!(result.is_err());
         assert_eq!(calls, MAX_CODE_ATTEMPTS);
+    }
+
+    #[sqlx::test]
+    async fn insert_reports_a_taken_code(pool: PgPool) {
+        assert!(
+            insert(&pool, "my-link", "https://example.org/")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !insert(&pool, "my-link", "https://example.net/")
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            find(&pool, "my-link").await.unwrap(),
+            Lookup::Active { target_url } if target_url == "https://example.org/"
+        ));
+        // Codes are case-sensitive.
+        assert!(
+            insert(&pool, "My-Link", "https://example.net/")
+                .await
+                .unwrap()
+        );
     }
 
     #[sqlx::test]
