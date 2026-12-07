@@ -1,0 +1,12 @@
+# Caddy obtains and renews HTTPS certificates for both hosts automatically.
+# Incoming X-Forwarded-For headers are ignored (no trusted proxies are set), so
+# the backend always sees the real client IP.
+
+{$APP_HOST} {
+	encode zstd gzip
+	reverse_proxy frontend:3000
+}
+
+{$API_HOST} {
+	reverse_proxy backend:8080
+}

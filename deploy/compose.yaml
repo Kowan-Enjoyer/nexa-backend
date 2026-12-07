@@ -1,0 +1,57 @@
+# Production stack for a single server: Caddy (HTTPS) → frontend + backend.
+# The database is external (Amazon RDS); its URL comes from .env.
+#
+#   cp nexa.env.example .env   # then fill it in
+#   docker compose pull && docker compose up -d
+name: nexa
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_HOST: ${APP_HOST:?set APP_HOST in .env}
+      API_HOST: ${API_HOST:?set API_HOST in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # TLS certificates; keep this volume
+      - caddy_config:/config
+    depends_on:
+      - frontend
+      - backend
+    logging: *logging
+
+  backend:
+    image: ghcr.io/kowan-enjoyer/nexa-backend:${NEXA_TAG:-main}
+    restart: unless-stopped
+    # No published ports: only Caddy can reach it. That matters because the
+    # rate limiter trusts X-Forwarded-For, which Caddy sets itself.
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      SHORT_LINK_BASE_URL: https://${API_HOST}
+      FRONTEND_URL: https://${APP_HOST}
+      CORS_ALLOWED_ORIGINS: https://${APP_HOST}
+      TRUST_PROXY_HEADERS: "true"
+      LOG_FORMAT: json
+      RUST_LOG: ${RUST_LOG:-info}
+    logging: *logging
+
+  frontend:
+    # NEXT_PUBLIC_* values are baked into this image when it is built (see the
+    # frontend repo's image workflow), so they are not set here.
+    image: ghcr.io/kowan-enjoyer/nexa-frontend:${NEXA_TAG:-main}
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:

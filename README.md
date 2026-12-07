@@ -44,6 +44,10 @@ Take a short link down (it then answers 410 Gone):
 UPDATE links SET disabled_at = now() WHERE code = 'aB3xK9q';
 ```
 
+## Docker image and deployment
+
+`Dockerfile` builds the production image (`docker build -t nexa-backend .`). The `Image` workflow publishes it to `ghcr.io/kowan-enjoyer/nexa-backend` on every push to `main` (tag `main`) and `dev` (tag `dev`). `deploy/` holds the single-server setup (Docker Compose + Caddy for HTTPS); see [deploy/README.md](deploy/README.md).
+
 ## Configuration
 
 All settings come from environment variables; see `.env.example`. The server validates them at startup and lists every missing or invalid variable at once.
