@@ -15,7 +15,7 @@ use axum::{
 
 use crate::{config::Config, http, state::AppState};
 
-/// A JSON body with one URL of at most 2048 characters fits easily.
+/// A JSON body with a URL of at most 2048 characters and a short alias fits easily.
 const CREATE_BODY_LIMIT_BYTES: usize = 8 * 1024;
 
 pub fn router(config: &Config) -> Router<AppState> {
