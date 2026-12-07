@@ -11,11 +11,17 @@ use super::{
     repo::{self, Lookup},
     validate,
 };
-use crate::{error::AppResult, state::AppState};
+use crate::{
+    error::{AppError, AppResult},
+    state::AppState,
+};
 
 #[derive(Deserialize)]
 pub struct CreateLink {
     url: String,
+    /// Optional custom ending. Missing, `null` or blank means "generate one".
+    #[serde(default)]
+    alias: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -30,10 +36,24 @@ pub async fn create_link(
     State(state): State<AppState>,
     body: Result<Json<CreateLink>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<CreatedLink>)> {
-    let Json(CreateLink { url }) = body?;
+    let Json(CreateLink { url, alias }) = body?;
     let target = validate::target_url(&url, &state.config.blocked_link_hosts)?;
-    let code = repo::create(&state.db, target.as_str(), code::generate).await?;
-    tracing::info!(%code, "short link created");
+    let alias = alias.as_deref().map(str::trim).filter(|a| !a.is_empty());
+    let code = match alias {
+        Some(alias) => {
+            code::check_alias(alias)?;
+            if !repo::insert(&state.db, alias, target.as_str()).await? {
+                return Err(AppError::client(
+                    StatusCode::CONFLICT,
+                    "alias_taken",
+                    "That ending is already taken. Please choose another one.",
+                ));
+            }
+            alias.to_owned()
+        }
+        None => repo::create(&state.db, target.as_str(), code::generate).await?,
+    };
+    tracing::info!(%code, custom = alias.is_some(), "short link created");
     Ok((
         StatusCode::CREATED,
         Json(CreatedLink {

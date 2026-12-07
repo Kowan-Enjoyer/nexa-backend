@@ -75,10 +75,12 @@ tests/            # integration tests
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Liveness check: `200 {"status":"ok"}` |
-| `POST` | `/api/links` | Body `{"url": "https://..."}` → `201 {"code", "short_url", "url"}`. Rate-limited per IP |
+| `POST` | `/api/links` | Body `{"url": "https://...", "alias": "optional-ending"}` → `201 {"code", "short_url", "url"}`. Without `alias`, a random 7-character code is generated. Rate-limited per IP |
 | `GET` | `/{code}` | `302` to the link's target; HTML `404` (unknown) or `410` (disabled) |
 | `GET` | `/` | `302` to the website (`FRONTEND_URL`) |
 
 API errors are always JSON: `{ "error": "message", "code": "stable_code" }`. A `429` also carries `Retry-After` (seconds).
 
 Links are refused (`400 invalid_url`) unless they are `http(s)`, at most 2048 characters, without a username or password, and point to a public host. That rules out `localhost`, private and link-local IPs, single-label names, and this service's own hosts.
+
+A custom ending (`alias`) must be 3–32 characters from `A–Z a–z 0–9 - _`, start and end with a letter or digit, and not be a reserved word such as `api` or `health` (`400 invalid_alias`). Endings are case-sensitive and first come, first served: a taken one gets `409 alias_taken`.
