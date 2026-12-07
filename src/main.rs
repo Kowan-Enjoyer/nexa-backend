@@ -1,7 +1,7 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, time::Duration};
 
 use anyhow::Context;
-use nexa_backend::{build_app, config::Config, db, state::AppState, telemetry};
+use nexa_backend::{build_app, config::Config, db, jobs, state::AppState, telemetry};
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -19,11 +19,10 @@ async fn main() -> anyhow::Result<()> {
     let db = db::connect(&config.database_url).await?;
     db::migrate(&db).await?;
 
+    prepare_temp_dir(&config).await?;
+
     let addr = config.bind_addr();
-    let app = build_app(AppState {
-        config: Arc::new(config),
-        db,
-    });
+    let app = build_app(AppState::new(config, db));
 
     let listener = TcpListener::bind(addr)
         .await
@@ -40,6 +39,25 @@ async fn main() -> anyhow::Result<()> {
     .context("server error")?;
 
     tracing::info!("shut down cleanly");
+    Ok(())
+}
+
+/// Leftover upload directories older than this are removed at startup.
+const STALE_TEMP_DIR_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Makes sure uploads can be spooled, and removes leftovers of a crash.
+async fn prepare_temp_dir(config: &Config) -> anyhow::Result<()> {
+    let root = config.temp_dir.clone();
+    let removed = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&root)
+            .with_context(|| format!("TEMP_DIR {} can't be created", root.display()))?;
+        jobs::sweep_temp_dir(&root, STALE_TEMP_DIR_AGE)
+            .with_context(|| format!("could not clean TEMP_DIR {}", root.display()))
+    })
+    .await??;
+    if removed > 0 {
+        tracing::warn!(removed, "removed leftover upload directories");
+    }
     Ok(())
 }
 
