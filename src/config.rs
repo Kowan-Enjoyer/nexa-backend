@@ -73,6 +73,9 @@ pub struct Config {
     pub uploads_rate_limit: RateLimit,
     pub upload_limits: UploadLimits,
     pub job_limits: JobLimits,
+    /// Images with more pixels are refused before decoding (decompression
+    /// bombs). 50 MP covers 48 MP phone photos.
+    pub max_image_pixels: u64,
     /// Where uploads are spooled, one `nexa-*` directory per request. Must be
     /// on disk, not tmpfs, or large uploads use RAM.
     pub temp_dir: PathBuf,
@@ -181,6 +184,13 @@ impl Config {
                 .get(),
             ),
         };
+        let max_image_pixels = parse_or(
+            &get,
+            "MAX_IMAGE_PIXELS",
+            NonZeroU64::new(50_000_000).unwrap(),
+            &mut errors,
+        )
+        .get();
         let temp_dir = non_empty(&get, "TEMP_DIR").map_or_else(env::temp_dir, PathBuf::from);
 
         let mut blocked_link_hosts: Vec<String> = short_link_base_url
@@ -230,6 +240,7 @@ impl Config {
                 uploads_rate_limit,
                 upload_limits,
                 job_limits,
+                max_image_pixels,
                 temp_dir,
             })
         } else {
@@ -396,6 +407,7 @@ mod tests {
         assert_eq!(config.job_limits.max_concurrent.get(), 1);
         assert_eq!(config.job_limits.queue_wait, Duration::from_secs(15));
         assert_eq!(config.job_limits.timeout, Duration::from_secs(60));
+        assert_eq!(config.max_image_pixels, 50_000_000);
         assert_eq!(config.temp_dir, env::temp_dir());
     }
 

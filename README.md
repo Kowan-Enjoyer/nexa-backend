@@ -30,6 +30,8 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 ```
 
+Some tests check generated PDFs with `qpdf` (`sudo apt install qpdf`, or point `QPDF_PATH` at a binary). The 20-photo benchmark is skipped by default: `cargo test --release --test image_to_pdf -- --ignored --nocapture`.
+
 Tests in modules named `db` use `#[sqlx::test]`, which creates a fresh, migrated database per test, so they need Postgres running and `DATABASE_URL` set (as in `.env.example`). Without a database, run the rest with `cargo test -- --skip db::`.
 
 SQL queries are checked at runtime, not at compile time, so building needs no database. The `db` tests cover every query.
@@ -78,7 +80,8 @@ src/
 ├── http.rs       # middleware: request IDs, logging, CORS, headers, body limit, rate limiting
 ├── telemetry.rs  # logging setup
 └── tools/        # one module per tool, registered in tools/mod.rs
-    └── shortener/  # handlers, code generation, URL validation, queries, HTML error pages
+    ├── shortener/     # handlers, code generation, URL validation, queries, HTML error pages
+    └── image_to_pdf/  # handler + convert.rs (pure function: images → PDF)
 migrations/       # SQL migrations, applied at startup
 tests/            # integration tests
 ```
@@ -90,6 +93,7 @@ tests/            # integration tests
 | `GET` | `/health` | Liveness check: `200 {"status":"ok"}` |
 | `POST` | `/api/links` | Body `{"url": "https://...", "alias": "optional-ending"}` → `201 {"code", "short_url", "url"}`. Without `alias`, a random 7-character code is generated. Rate-limited per IP |
 | `GET` | `/{code}` | `302` to the link's target; HTML `404` (unknown) or `410` (disabled) |
+| `POST` | `/api/pdf/from-images` | `multipart/form-data`, field `files` repeated in order, JPG/PNG, at least 1 → `200 application/pdf` (`nexa-images.pdf`). One page per image at A4 width, upright (EXIF), transparency on white. `422 image_unreadable` / `image_too_large` (over `MAX_IMAGE_PIXELS`). Upload rate limit |
 | `GET` | `/` | `302` to the website (`FRONTEND_URL`) |
 
 API errors are always JSON: `{ "error": "message", "code": "stable_code" }`. A `429` also carries `Retry-After` (seconds).
