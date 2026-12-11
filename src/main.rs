@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, time::Duration};
 
 use anyhow::Context;
-use nexa_backend::{build_app, config::Config, db, jobs, state::AppState, telemetry};
+use nexa_backend::{build_app, config::Config, db, jobs, qpdf, state::AppState, telemetry};
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -15,6 +15,11 @@ async fn main() -> anyhow::Result<()> {
 
     let config = Config::from_env()?;
     telemetry::init(config.log_format);
+
+    // External programs first: cheap to check, and a missing one is a broken
+    // image, not a temporary outage.
+    let qpdf_version = qpdf::version(&config.qpdf_path).await?;
+    tracing::info!(version = %qpdf_version, "qpdf found");
 
     let db = db::connect(&config.database_url).await?;
     db::migrate(&db).await?;

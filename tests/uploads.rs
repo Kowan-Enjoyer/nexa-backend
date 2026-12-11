@@ -52,6 +52,7 @@ async fn echo(state: &AppState, request: Request, rules: &UploadRules) -> AppRes
                 "name": file.name,
                 "content": fs::read(&file.path).unwrap(),
                 "in_dir": file.path.starts_with(upload.dir()),
+                "stored_as": file.path.file_name().unwrap().to_str().unwrap(),
             })
         })
         .collect();
@@ -180,6 +181,12 @@ async fn spools_files_in_order_with_their_detected_types() {
             ("png", 300_000, "photo.png"),
         ]
     );
+    // Stored under generated names that carry the detected type.
+    let stored: Vec<&str> = files
+        .iter()
+        .map(|f| f["stored_as"].as_str().unwrap())
+        .collect();
+    assert_eq!(stored, ["000.png", "001.jpg", "002.png"]);
     assert_eq!(
         files[0]["content"],
         json!(PNG),
