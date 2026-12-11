@@ -1,0 +1,21 @@
+# Pulls the latest NEXA images and restarts only the containers that changed.
+# Started every 5 minutes by nexa-update.timer. Install: see deploy/README.md.
+[Unit]
+Description=Update NEXA to the latest published images
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=ec2-user
+# Access to the Docker socket even if ec2-user isn't in the docker group.
+SupplementaryGroups=docker
+WorkingDirectory=/home/ec2-user/nexa
+# Only NEXA's own images: Caddy is updated by hand, which also keeps Docker
+# Hub's anonymous pull limit out of the picture.
+ExecStart=/usr/bin/docker compose pull --quiet backend frontend
+# Recreates only containers whose image or configuration changed.
+ExecStart=/usr/bin/docker compose up -d --remove-orphans
+# Old image layers would slowly fill the 20 GiB disk.
+ExecStartPost=/usr/bin/docker image prune -f

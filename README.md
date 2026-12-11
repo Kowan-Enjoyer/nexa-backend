@@ -48,7 +48,7 @@ UPDATE links SET disabled_at = now() WHERE code = 'aB3xK9q';
 
 ## Docker image and deployment
 
-`Dockerfile` builds the production image (`docker build -t nexa-backend .`). The `Image` workflow publishes it to `ghcr.io/kowan-enjoyer/nexa-backend` on every push to `main` (tag `main`) and `dev` (tag `dev`). `deploy/` holds the single-server setup (Docker Compose + Caddy for HTTPS); see [deploy/README.md](deploy/README.md).
+`Dockerfile` builds the production image (`docker build -t nexa-backend .`). The `Image` workflow publishes it to `ghcr.io/kowan-enjoyer/nexa-backend` on every push to `main` (tag `main`) and `dev` (tag `dev`). `deploy/` holds the single-server setup (Docker Compose + Caddy for HTTPS, plus a systemd timer that deploys new `main` images automatically); see [deploy/README.md](deploy/README.md).
 
 ## Configuration
 
