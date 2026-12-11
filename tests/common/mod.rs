@@ -2,7 +2,11 @@
 //! module separately and may not use every helper, hence `allow(dead_code)`.
 #![allow(dead_code)]
 
-use std::net::SocketAddr;
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use axum::{
     Router,
@@ -173,4 +177,40 @@ pub fn post_multipart(uri: &str, parts: &[Part]) -> Request<Body> {
         .extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
     request
+}
+
+/// Writes a stand-in for an external program (e.g. qpdf) as a shell script
+/// running `body`, and returns its directory (keep it alive) and path. The
+/// script answers `--version` like the real program, which the startup check
+/// and `wait_until_runnable` use.
+pub fn fake_program(name: &str, body: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{body}\n"),
+    )
+    .unwrap();
+    make_executable(&path);
+    wait_until_runnable(&path);
+    (dir, path)
+}
+
+/// A freshly written program can't run while another thread's child process
+/// still holds the write handle it inherited ("text file busy"). That clears
+/// as soon as that child starts its own program.
+fn wait_until_runnable(program: &Path) {
+    for _ in 0..100 {
+        if Command::new(program).arg("--version").status().is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("{} never became runnable", program.display());
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }

@@ -12,7 +12,7 @@ pub mod telemetry;
 mod tools;
 pub mod upload;
 
-use axum::{Json, Router, routing::get};
+use axum::{Json, Router, http::StatusCode, routing::get};
 use serde_json::{Value, json};
 
 use crate::{error::AppError, state::AppState};
@@ -22,6 +22,8 @@ pub fn build_app(state: AppState) -> Router {
     let router = Router::new()
         .route("/health", get(health))
         .merge(tools::router(&config))
+        // After every route is registered: it applies to all of them.
+        .method_not_allowed_fallback(method_not_allowed)
         .fallback(not_found)
         .with_state(state);
     http::apply_layers(router, &config)
@@ -35,4 +37,13 @@ async fn health() -> Json<Value> {
 
 async fn not_found() -> AppError {
     AppError::not_found()
+}
+
+/// axum's own 405 has an empty body; keep the JSON error format.
+async fn method_not_allowed() -> AppError {
+    AppError::client(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        "This address doesn't accept that kind of request.",
+    )
 }

@@ -5,13 +5,15 @@
 
 mod common;
 
-use std::{path::Path, process::Command};
+use std::process::Command;
 
 use axum::{
     Router,
     http::{StatusCode, header},
 };
-use common::{Part, TestResponse, file, lazy_pool, post_multipart, send, test_config_with};
+use common::{
+    Part, TestResponse, fake_program, file, lazy_pool, post_multipart, send, test_config_with,
+};
 use nexa_backend::{build_app, state::AppState};
 use pdf_writer::{
     Content, Finish, Name, Pdf, Rect, Ref, Str, TextStr,
@@ -376,15 +378,7 @@ async fn a_missing_qpdf_is_an_internal_error() {
 #[tokio::test]
 async fn a_merge_that_runs_too_long_is_stopped() {
     // A stand-in for qpdf that never finishes.
-    let bin = tempfile::tempdir().unwrap();
-    let slow = bin.path().join("slow-qpdf");
-    std::fs::write(
-        &slow,
-        "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nexec sleep 30\n",
-    )
-    .unwrap();
-    make_executable(&slow);
-    wait_until_runnable(&slow);
+    let (_bin, slow) = fake_program("slow-qpdf", "exec sleep 30");
     let harness = Harness::with(&[
         ("QPDF_PATH", slow.to_str().unwrap()),
         ("JOB_TIMEOUT_SECS", "1"),
@@ -403,23 +397,4 @@ async fn a_merge_that_runs_too_long_is_stopped() {
         "the slow job wasn't cut off"
     );
     harness.assert_no_leftovers();
-}
-
-/// A freshly written program can't run while another thread's child process
-/// still holds the write handle it inherited ("text file busy"). That clears
-/// as soon as that child starts its own program.
-fn wait_until_runnable(program: &Path) {
-    for _ in 0..100 {
-        if Command::new(program).arg("--version").status().is_ok() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    panic!("{} never became runnable", program.display());
-}
-
-#[cfg(unix)]
-fn make_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }

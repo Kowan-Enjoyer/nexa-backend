@@ -43,6 +43,19 @@ services:
       TRUST_PROXY_HEADERS: "true"
       LOG_FORMAT: json
       RUST_LOG: ${RUST_LOG:-info}
+      # Optional tuning; blank means the backend's built-in default
+      # (see .env.example in the repo root for what each one does).
+      RATE_LIMIT_LINKS_BURST: ${RATE_LIMIT_LINKS_BURST:-}
+      RATE_LIMIT_LINKS_REFILL_SECS: ${RATE_LIMIT_LINKS_REFILL_SECS:-}
+      RATE_LIMIT_UPLOADS_BURST: ${RATE_LIMIT_UPLOADS_BURST:-}
+      RATE_LIMIT_UPLOADS_REFILL_SECS: ${RATE_LIMIT_UPLOADS_REFILL_SECS:-}
+      MAX_FILES_PER_REQUEST: ${MAX_FILES_PER_REQUEST:-}
+      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-}
+      MAX_REQUEST_SIZE_MB: ${MAX_REQUEST_SIZE_MB:-}
+      MAX_IMAGE_PIXELS: ${MAX_IMAGE_PIXELS:-}
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-}
+      JOB_QUEUE_WAIT_SECS: ${JOB_QUEUE_WAIT_SECS:-}
+      JOB_TIMEOUT_SECS: ${JOB_TIMEOUT_SECS:-}
     logging: *logging
 
   frontend:
