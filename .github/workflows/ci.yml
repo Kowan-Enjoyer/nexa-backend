@@ -41,6 +41,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Tests check generated PDFs with qpdf, the same tool the merge feature uses.
+      - name: Install qpdf
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf
+
       - name: Format
         run: cargo fmt --all --check
 

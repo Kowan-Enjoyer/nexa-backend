@@ -12,7 +12,7 @@ use axum::{
     http::{StatusCode, header},
     routing::post,
 };
-use common::{TestResponse, lazy_pool, send, test_config_with};
+use common::{Part, TestResponse, file, lazy_pool, multipart, send, test_config_with};
 use nexa_backend::{
     error::AppResult,
     state::AppState,
@@ -106,7 +106,7 @@ impl Harness {
         Self { app, temp_root }
     }
 
-    async fn post(&self, path: &str, parts: &[Part<'_>]) -> TestResponse {
+    async fn post(&self, path: &str, parts: &[Part]) -> TestResponse {
         let (content_type, body) = multipart(parts);
         self.send(path, &content_type, body).await
     }
@@ -133,50 +133,11 @@ impl Harness {
     }
 }
 
-struct Part<'a> {
-    field: &'a str,
-    name: Option<&'a str>,
-    bytes: Vec<u8>,
-}
-
-fn file(name: &str, bytes: &[u8]) -> Part<'static> {
-    Part {
-        field: "files",
-        name: Some(Box::leak(name.to_owned().into_boxed_str())),
-        bytes: bytes.to_vec(),
-    }
-}
-
 /// `bytes` padded with filler up to `size`.
 fn sized(head: &[u8], size: usize) -> Vec<u8> {
     let mut bytes = head.to_vec();
     bytes.resize(size, b'.');
     bytes
-}
-
-fn multipart(parts: &[Part<'_>]) -> (String, Vec<u8>) {
-    const BOUNDARY: &str = "nexa-test-boundary-7MA4YWxkTrZu0gW";
-    let mut body = Vec::new();
-    for part in parts {
-        body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
-        let disposition = match part.name {
-            Some(name) => format!(
-                "Content-Disposition: form-data; name=\"{}\"; filename=\"{name}\"\r\n",
-                part.field
-            ),
-            None => format!(
-                "Content-Disposition: form-data; name=\"{}\"\r\n",
-                part.field
-            ),
-        };
-        body.extend_from_slice(disposition.as_bytes());
-        // Deliberately wrong: the server must ignore the client's type.
-        body.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
-        body.extend_from_slice(&part.bytes);
-        body.extend_from_slice(b"\r\n");
-    }
-    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
-    (format!("multipart/form-data; boundary={BOUNDARY}"), body)
 }
 
 fn assert_error(res: &TestResponse, status: StatusCode, code: &str) {
@@ -372,7 +333,7 @@ async fn rejects_unexpected_fields() {
             &[
                 file("a.png", PNG),
                 Part {
-                    field: "comment",
+                    field: "comment".to_owned(),
                     name: None,
                     bytes: b"hello".to_vec(),
                 },

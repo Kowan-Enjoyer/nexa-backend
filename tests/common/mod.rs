@@ -118,3 +118,59 @@ pub async fn send(app: Router, request: Request<Body>) -> TestResponse {
         body,
     }
 }
+
+/// One part of a `multipart/form-data` body.
+pub struct Part {
+    pub field: String,
+    pub name: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// A file in the `files` field, as browsers send it.
+pub fn file(name: &str, bytes: &[u8]) -> Part {
+    Part {
+        field: "files".to_owned(),
+        name: Some(name.to_owned()),
+        bytes: bytes.to_vec(),
+    }
+}
+
+/// Builds a multipart body; returns the `Content-Type` and the bytes.
+pub fn multipart(parts: &[Part]) -> (String, Vec<u8>) {
+    const BOUNDARY: &str = "nexa-test-boundary-7MA4YWxkTrZu0gW";
+    let mut body = Vec::new();
+    for part in parts {
+        body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
+        let disposition = match &part.name {
+            Some(name) => format!(
+                "Content-Disposition: form-data; name=\"{}\"; filename=\"{name}\"\r\n",
+                part.field
+            ),
+            None => format!(
+                "Content-Disposition: form-data; name=\"{}\"\r\n",
+                part.field
+            ),
+        };
+        body.extend_from_slice(disposition.as_bytes());
+        // Deliberately generic: the server must ignore the client's type.
+        body.extend_from_slice(b"Content-Type: application/octet-stream\r\n\r\n");
+        body.extend_from_slice(&part.bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={BOUNDARY}"), body)
+}
+
+/// A multipart POST from `127.0.0.1` (the rate limiter needs the peer address).
+pub fn post_multipart(uri: &str, parts: &[Part]) -> Request<Body> {
+    let (content_type, body) = multipart(parts);
+    let mut request = Request::post(uri)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, body.len())
+        .body(Body::from(body))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+    request
+}
