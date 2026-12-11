@@ -2,7 +2,7 @@
 //! module separately and may not use every helper, hence `allow(dead_code)`.
 #![allow(dead_code)]
 
-use std::{net::SocketAddr, sync::Arc};
+use std::net::SocketAddr;
 
 use axum::{
     Router,
@@ -19,32 +19,42 @@ pub const FRONTEND_ORIGIN: &str = "http://localhost:3000";
 pub const SHORT_BASE: &str = "https://nxa.test";
 
 pub fn test_config() -> Config {
-    Config::from_lookup(|key| match key {
-        "DATABASE_URL" => Some("postgres://nexa:nexa@localhost:5432/nexa".to_owned()),
-        "CORS_ALLOWED_ORIGINS" | "FRONTEND_URL" => Some(FRONTEND_ORIGIN.to_owned()),
-        "SHORT_LINK_BASE_URL" => Some(SHORT_BASE.to_owned()),
-        "BLOCKED_LINK_HOSTS" => Some("api.nxa.test".to_owned()),
-        _ => None,
+    test_config_with(&[])
+}
+
+/// The test config with some variables set or overridden.
+pub fn test_config_with(extra: &[(&str, &str)]) -> Config {
+    Config::from_lookup(|key| {
+        if let Some((_, value)) = extra.iter().find(|(k, _)| *k == key) {
+            return Some((*value).to_owned());
+        }
+        match key {
+            "DATABASE_URL" => Some("postgres://nexa:nexa@localhost:5432/nexa".to_owned()),
+            "CORS_ALLOWED_ORIGINS" | "FRONTEND_URL" => Some(FRONTEND_ORIGIN.to_owned()),
+            "SHORT_LINK_BASE_URL" => Some(SHORT_BASE.to_owned()),
+            "BLOCKED_LINK_HOSTS" => Some("api.nxa.test".to_owned()),
+            _ => None,
+        }
     })
     .expect("test config is valid")
+}
+
+/// A lazy pool: tests that never query the database don't need Postgres.
+pub fn lazy_pool(config: &Config) -> PgPool {
+    PgPoolOptions::new()
+        .connect_lazy(&config.database_url)
+        .expect("database URL parses")
 }
 
 /// Builds the app with a lazy pool: tests that never query the database don't
 /// need Postgres running.
 pub fn test_app() -> Router {
-    let config = test_config();
-    let db = PgPoolOptions::new()
-        .connect_lazy(&config.database_url)
-        .expect("database URL parses");
-    app_with_db(db)
+    app_with_db(lazy_pool(&test_config()))
 }
 
 /// Builds the app on a real pool, e.g. the one `#[sqlx::test]` provides.
 pub fn app_with_db(db: PgPool) -> Router {
-    build_app(AppState {
-        config: Arc::new(test_config()),
-        db,
-    })
+    build_app(AppState::new(test_config(), db))
 }
 
 pub fn get(uri: &str) -> Request<Body> {
