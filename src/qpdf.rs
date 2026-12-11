@@ -75,9 +75,8 @@ pub async fn merge(program: &Path, inputs: &[PathBuf], output: &Path) -> Result<
         .arg("--warning-exit-0")
         .arg("--empty")
         .arg("--pages");
-    // Every file gets an explicit range ("1-z" = all pages). Without one,
-    // qpdf has to guess whether the next argument is a range or another file,
-    // and qpdf 12 guesses wrong for our paths.
+    // Every file gets an explicit range ("1-z" = all pages), so qpdf never
+    // has to guess whether an argument is a page range or another file.
     for input in inputs {
         command.arg(input).arg("1-z");
     }

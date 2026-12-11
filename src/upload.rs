@@ -68,6 +68,17 @@ impl FileKind {
         }
     }
 
+    /// The usual file extension. Spooled files carry it, because some tools
+    /// decide by extension what they may open (e.g. Ubuntu confines qpdf to
+    /// `*.pdf` files with AppArmor).
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+            Self::Pdf => "pdf",
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Jpeg => "jpeg",
@@ -88,7 +99,8 @@ pub struct UploadRules {
 
 #[derive(Debug)]
 pub struct UploadedFile {
-    /// Generated name inside the request's temp directory (`000.bin`, …).
+    /// Generated name inside the request's temp directory: position and
+    /// detected type, e.g. `000.pdf`, `001.jpg`.
     pub path: PathBuf,
     pub kind: FileKind,
     pub size: u64,
@@ -203,6 +215,12 @@ pub async fn spool(state: &AppState, request: Request, rules: &UploadRules) -> A
             name: name.as_deref(),
         };
         let (size, kind) = write_field(field, &path, &file, &limits, &mut total, rules).await?;
+        // The type is known only once the bytes arrived: name the file after it.
+        let typed_path = path.with_extension(kind.extension());
+        tokio::fs::rename(&path, &typed_path)
+            .await
+            .with_context(|| format!("could not rename {}", path.display()))?;
+        let path = typed_path;
         files.push(UploadedFile {
             path,
             kind,
