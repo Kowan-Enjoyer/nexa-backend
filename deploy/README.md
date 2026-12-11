@@ -69,9 +69,63 @@ docker compose logs caddy               # certificate problems show up here
 docker compose restart backend
 ```
 
-Take a short link down:
+## Runbook
+
+All commands run in `~/nexa` on the server.
+
+### A short link is reported as abuse (phishing, malware)
+
+Reports arrive as GitHub issues on the website's repo (linked from the site's Privacy & terms page). Check the target, then disable the link; it answers `410 Gone` from then on, and the row stays for the record:
 
 ```bash
 docker run --rm -it postgres:18 psql "$(grep ^DATABASE_URL .env | cut -d= -f2-)" \
   -c "UPDATE links SET disabled_at = now() WHERE code = 'aB3xK9q';"
 ```
+
+Close the issue without repeating the harmful URL in it.
+
+### Change the database password
+
+1. AWS console → RDS → `nexa-db` → Modify → set a new master password (letters and digits only, or URL-encode it) → Apply immediately.
+2. Put it into `DATABASE_URL` in `.env` (`nano .env`).
+3. Restart the backend with the new value, then check it connected:
+
+```bash
+docker compose up -d backend
+```
+
+```bash
+docker compose logs --since 2m backend
+```
+
+### Change upload limits, rate limits or job settings
+
+The settings are listed in `nexa.env.example` (all optional). This needs the `compose.yaml` from 2026-12 or later; re-download it first if it has no `MAX_FILE_SIZE_MB` line (same `curl` as the first setup, **not** `.env`). Then set the value in `.env` and apply it:
+
+```bash
+docker compose up -d backend
+```
+
+Upload limits (files, file size, total size) are also checked by the website before uploading: change `UPLOAD_LIMITS` in `nexa-frontend/src/lib/files.ts` too and release the frontend, otherwise the site refuses files the server would accept (or the other way round).
+
+### The backend doesn't start
+
+```bash
+docker compose logs --tail 50 backend
+```
+
+- "invalid configuration": every missing or invalid setting is listed; fix `.env`.
+- "qpdf not found at QPDF_PATH": the image is broken (qpdf is part of it); roll back (above) and report it.
+- "could not connect to Postgres": RDS is still starting (wait a few minutes after the lab starts; the container retries) or the password changed.
+
+### The server runs out of disk
+
+```bash
+df -h /
+```
+
+```bash
+docker image prune -af && docker system df
+```
+
+Uploads are deleted after every request, and leftovers from crashes are removed when the backend starts, so disk use comes from Docker images and logs (capped at 50 MB per container).
