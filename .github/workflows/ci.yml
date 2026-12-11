@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [dev, main]
+  # New security advisories appear without any code change: check weekly too.
+  schedule:
+    - cron: "17 3 * * 1"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -53,3 +56,15 @@ jobs:
 
       - name: Test
         run: cargo test --all-targets --locked
+
+  dependencies:
+    name: Dependencies (advisories, licenses, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Config in deny.toml. Not a required check: a new advisory can turn it
+      # red without any change in the PR; fix it with `cargo update -p <crate>`.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources

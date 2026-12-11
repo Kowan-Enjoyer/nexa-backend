@@ -1,10 +1,12 @@
 mod common;
 
+use axum::{Router, routing::get as get_route};
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
-use common::{FRONTEND_ORIGIN, get, send, test_app};
+use common::{FRONTEND_ORIGIN, get, send, test_app, test_config};
+use nexa_backend::http::apply_layers;
 use serde_json::json;
 
 #[tokio::test]
@@ -101,4 +103,27 @@ async fn cors_exposes_content_disposition_on_real_requests() {
         exposed.contains("content-disposition"),
         "exposed: {exposed}"
     );
+}
+
+#[tokio::test]
+async fn wrong_method_returns_json_405() {
+    let res = send(test_app(), get("/api/pdf/merge")).await;
+    assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(res.json()["code"], "method_not_allowed");
+}
+
+#[tokio::test]
+async fn a_panicking_handler_returns_json_500() {
+    let router: Router = Router::new().route(
+        "/boom",
+        get_route(|| async {
+            panic!("boom");
+            #[allow(unreachable_code)]
+            ""
+        }),
+    );
+    let res = send(apply_layers(router, &test_config()), get("/boom")).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(res.json()["code"], "internal");
+    assert!(res.headers.contains_key("x-request-id"));
 }

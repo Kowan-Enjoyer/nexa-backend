@@ -19,6 +19,7 @@ use tower_governor::{
     key_extractor::{KeyExtractor, PeerIpKeyExtractor, SmartIpKeyExtractor},
 };
 use tower_http::{
+    catch_panic::CatchPanicLayer,
     cors::{AllowOrigin, CorsLayer},
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     set_header::SetResponseHeaderLayer,
@@ -32,7 +33,7 @@ use crate::{
 };
 
 /// Body limit for every route unless a route raises it explicitly
-/// (file upload routes will need more).
+/// (file upload routes do, in `upload::protect`).
 pub const DEFAULT_BODY_LIMIT_BYTES: usize = 64 * 1024;
 
 pub fn apply_layers(router: Router, config: &Config) -> Router {
@@ -57,6 +58,9 @@ pub fn apply_layers(router: Router, config: &Config) -> Router {
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
         .layer(PropagateRequestIdLayer::x_request_id())
+        // A panicking handler becomes a JSON 500 instead of a dropped
+        // connection. Inside the trace layer, so it is logged with its request.
+        .layer(CatchPanicLayer::custom(panic_response))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
@@ -66,6 +70,15 @@ pub fn apply_layers(router: Router, config: &Config) -> Router {
     router
         .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT_BYTES))
         .layer(middleware)
+}
+
+fn panic_response(panic: Box<dyn std::any::Any + Send + 'static>) -> Response {
+    let message = panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned());
+    AppError::Internal(anyhow!("handler panicked: {message}")).into_response()
 }
 
 fn cors(config: &Config) -> CorsLayer {
