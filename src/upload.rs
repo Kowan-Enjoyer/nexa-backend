@@ -110,6 +110,15 @@ impl Upload {
     pub fn dir(&self) -> &Path {
         self.dir.path()
     }
+
+    /// "File 3 (scan.pdf)": how messages refer to the file at `index`.
+    pub fn describe(&self, index: usize) -> String {
+        FileRef {
+            number: index + 1,
+            name: self.files.get(index).and_then(|file| file.name.as_deref()),
+        }
+        .to_string()
+    }
 }
 
 /// Applies the upload body limit and the upload rate limiter to every route in
