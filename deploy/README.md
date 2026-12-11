@@ -21,13 +21,44 @@ docker compose up -d
 
 ## Deploy a new version
 
-After a release reaches `main` and its `Image` workflows finish:
+Deploys are automatic once the update timer is installed: every 5 minutes the server pulls the `backend` and `frontend` images for `NEXA_TAG` and restarts only the containers that changed. A release is live within about 5 minutes of its `Image` workflow finishing (or 2 minutes after the server starts).
+
+**Release order matters:** merge the backend release, wait until its `Image` run on `main` is green, then merge the frontend release. Otherwise the server may briefly run a frontend that calls an endpoint the old backend doesn't have.
+
+### Install the update timer (once)
+
+```bash
+base=https://raw.githubusercontent.com/Kowan-Enjoyer/nexa-backend/main/deploy
+sudo curl -fsSL -o /etc/systemd/system/nexa-update.service $base/nexa-update.service
+sudo curl -fsSL -o /etc/systemd/system/nexa-update.timer $base/nexa-update.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now nexa-update.timer
+sudo systemctl start nexa-update.service    # run once now
+```
+
+The service assumes the files live in `/home/ec2-user/nexa` (the first-setup location).
+
+```bash
+systemctl list-timers nexa-update.timer     # when it runs next
+journalctl -u nexa-update -n 50             # what the last runs did
+sudo systemctl disable --now nexa-update.timer   # turn automatic deploys off
+```
+
+### Deploy by hand
+
+Without the timer, or to deploy immediately:
 
 ```bash
 cd ~/nexa && docker compose pull && docker compose up -d
 ```
 
-Roll back: set `NEXA_TAG=sha-<commit>` in `.env`, then run the same commands.
+### Roll back
+
+Set `NEXA_TAG=sha-<commit>` in `.env` (tags are listed on the GHCR package page), then deploy by hand. The timer keeps that version until you set `NEXA_TAG=main` again.
+
+### Update Caddy
+
+The timer leaves Caddy alone. Now and then: `docker compose pull caddy && docker compose up -d`.
 
 ## Useful commands
 

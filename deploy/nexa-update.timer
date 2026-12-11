@@ -1,0 +1,10 @@
+# Runs nexa-update.service 2 minutes after boot and then every 5 minutes.
+[Unit]
+Description=Check for new NEXA images every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
