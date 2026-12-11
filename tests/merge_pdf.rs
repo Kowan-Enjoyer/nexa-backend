@@ -290,7 +290,7 @@ async fn a_pdf_that_needs_a_password_is_named_in_the_error() {
     let response = harness
         .merge(&[
             file("plain.pdf", &plain),
-            file("bank statement.pdf", &locked),
+            file("workshop handout.pdf", &locked),
         ])
         .await;
 
@@ -299,7 +299,7 @@ async fn a_pdf_that_needs_a_password_is_named_in_the_error() {
     assert_eq!(json["code"], "pdf_encrypted");
     assert_eq!(
         json["error"],
-        "File 2 (bank statement.pdf) is protected with a password. Remove the password and try again."
+        "File 2 (workshop handout.pdf) is protected with a password. Remove the password and try again."
     );
     harness.assert_no_leftovers();
 }
