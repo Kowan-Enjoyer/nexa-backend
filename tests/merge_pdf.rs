@@ -36,6 +36,11 @@ impl Harness {
     }
 
     fn with(extra: &[(&str, &str)]) -> Self {
+        // The backend's log (incl. qpdf's messages) is printed for failing tests.
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("nexa_backend=debug")
+            .with_test_writer()
+            .try_init();
         let temp_root = tempfile::tempdir().unwrap();
         let qpdf = qpdf_program();
         let mut vars = vec![

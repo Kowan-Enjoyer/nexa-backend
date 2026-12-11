@@ -69,12 +69,19 @@ pub async fn version(program: &Path) -> anyhow::Result<String> {
 /// restrictions) merge fine; files that need a password to open don't. The
 /// caller enforces the time limit by dropping this future.
 pub async fn merge(program: &Path, inputs: &[PathBuf], output: &Path) -> Result<(), MergeError> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         // Exit code 3 means "succeeded with warnings": treat it as success.
         .arg("--warning-exit-0")
         .arg("--empty")
-        .arg("--pages")
-        .args(inputs)
+        .arg("--pages");
+    // Every file gets an explicit range ("1-z" = all pages). Without one,
+    // qpdf has to guess whether the next argument is a range or another file,
+    // and qpdf 12 guesses wrong for our paths.
+    for input in inputs {
+        command.arg(input).arg("1-z");
+    }
+    let mut child = command
         .arg("--")
         .arg(output)
         .stdin(Stdio::null())
