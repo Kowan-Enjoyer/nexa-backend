@@ -30,6 +30,8 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 ```
 
+Some tests check generated PDFs with `qpdf` (`sudo apt install qpdf`, or point `QPDF_PATH` at a binary). The 20-photo benchmark is skipped by default: `cargo test --release --test image_to_pdf -- --ignored --nocapture`.
+
 Tests in modules named `db` use `#[sqlx::test]`, which creates a fresh, migrated database per test, so they need Postgres running and `DATABASE_URL` set (as in `.env.example`). Without a database, run the rest with `cargo test -- --skip db::`.
 
 SQL queries are checked at runtime, not at compile time, so building needs no database. The `db` tests cover every query.
@@ -52,20 +54,34 @@ UPDATE links SET disabled_at = now() WHERE code = 'aB3xK9q';
 
 All settings come from environment variables; see `.env.example`. The server validates them at startup and lists every missing or invalid variable at once.
 
+### File uploads
+
+File tools share one pipeline (`upload.rs` + `jobs.rs`):
+
+- Files arrive as `multipart/form-data`, every file in a field named `files`, in the order they should be processed.
+- Each file is streamed to its own `nexa-*` directory under `TEMP_DIR` and deleted when the request ends, whatever the outcome. Leftovers from a crash are removed at startup.
+- Limits are checked while bytes arrive: `MAX_FILES_PER_REQUEST` (413 `too_many_files`), `MAX_FILE_SIZE_MB` (413 `file_too_large`), `MAX_REQUEST_SIZE_MB` (413 `request_too_large`).
+- The type comes from the file's first bytes (JPEG, PNG, or `%PDF-` within the first 1 KB), never from its name: a mismatch is 415 `unsupported_file_type`. Other errors: 400 `unexpected_field`, `no_files`, `not_enough_files`, `invalid_multipart`.
+- Upload routes share one per-IP rate limit (`RATE_LIMIT_UPLOADS_*`), checked before any bytes are read.
+- At most `MAX_CONCURRENT_JOBS` files are processed at once. Others wait up to `JOB_QUEUE_WAIT_SECS`, then get 503 `busy`; a job running longer than `JOB_TIMEOUT_SECS` gets 503 `processing_timeout`.
+
 ## Project layout
 
 ```
 src/
-├── main.rs       # startup: config → logging → database → serve
+├── main.rs       # startup: config → logging → database → temp-dir cleanup → serve
 ├── lib.rs        # build_app(): the router shared by main and the tests
 ├── config.rs     # typed configuration from env vars
 ├── error.rs      # AppError → { "error", "code" } JSON responses
 ├── state.rs      # AppState shared by handlers
+├── upload.rs     # file uploads: stream multipart to a temp dir with limits and type checks
+├── jobs.rs       # file processing: concurrency cap, timeouts, PDF responses, temp cleanup
 ├── db.rs         # Postgres pool and migrations
 ├── http.rs       # middleware: request IDs, logging, CORS, headers, body limit, rate limiting
 ├── telemetry.rs  # logging setup
 └── tools/        # one module per tool, registered in tools/mod.rs
-    └── shortener/  # handlers, code generation, URL validation, queries, HTML error pages
+    ├── shortener/     # handlers, code generation, URL validation, queries, HTML error pages
+    └── image_to_pdf/  # handler + convert.rs (pure function: images → PDF)
 migrations/       # SQL migrations, applied at startup
 tests/            # integration tests
 ```
@@ -77,6 +93,7 @@ tests/            # integration tests
 | `GET` | `/health` | Liveness check: `200 {"status":"ok"}` |
 | `POST` | `/api/links` | Body `{"url": "https://...", "alias": "optional-ending"}` → `201 {"code", "short_url", "url"}`. Without `alias`, a random 7-character code is generated. Rate-limited per IP |
 | `GET` | `/{code}` | `302` to the link's target; HTML `404` (unknown) or `410` (disabled) |
+| `POST` | `/api/pdf/from-images` | `multipart/form-data`, field `files` repeated in order, JPG/PNG, at least 1 → `200 application/pdf` (`nexa-images.pdf`). One page per image at A4 width, upright (EXIF), transparency on white. `422 image_unreadable` / `image_too_large` (over `MAX_IMAGE_PIXELS`). Upload rate limit |
 | `GET` | `/` | `302` to the website (`FRONTEND_URL`) |
 
 API errors are always JSON: `{ "error": "message", "code": "stable_code" }`. A `429` also carries `Retry-After` (seconds).

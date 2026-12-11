@@ -6,8 +6,10 @@
 use std::{
     env,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    num::{NonZeroU32, NonZeroU64},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    path::PathBuf,
     str::FromStr,
+    time::Duration,
 };
 
 use axum::http::HeaderValue;
@@ -24,6 +26,28 @@ pub enum LogFormat {
 pub struct RateLimit {
     pub burst: NonZeroU32,
     pub refill_secs: NonZeroU64,
+}
+
+const MB: u64 = 1024 * 1024;
+
+/// Limits for file uploads (§5.6 of the project docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadLimits {
+    pub max_files: usize,
+    pub max_file_bytes: u64,
+    pub max_request_bytes: u64,
+}
+
+/// How file-processing jobs share the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobLimits {
+    /// Jobs that may run at the same time. Each image job can peak at about
+    /// 500 MB, so keep this at `max(1, (RAM - 200 MB) / 500 MB)`.
+    pub max_concurrent: NonZeroUsize,
+    /// How long a request waits for a free slot before getting `503 busy`.
+    pub queue_wait: Duration,
+    /// How long one job may run before getting `503 processing_timeout`.
+    pub timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +70,15 @@ pub struct Config {
     /// safe behind a proxy that overwrites them.
     pub trust_proxy_headers: bool,
     pub links_rate_limit: RateLimit,
+    pub uploads_rate_limit: RateLimit,
+    pub upload_limits: UploadLimits,
+    pub job_limits: JobLimits,
+    /// Images with more pixels are refused before decoding (decompression
+    /// bombs). 50 MP covers 48 MP phone photos.
+    pub max_image_pixels: u64,
+    /// Where uploads are spooled, one `nexa-*` directory per request. Must be
+    /// on disk, not tmpfs, or large uploads use RAM.
+    pub temp_dir: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +119,80 @@ impl Config {
                 &mut errors,
             ),
         };
+        let uploads_rate_limit = RateLimit {
+            burst: parse_or(
+                &get,
+                "RATE_LIMIT_UPLOADS_BURST",
+                NonZeroU32::new(3).unwrap(),
+                &mut errors,
+            ),
+            refill_secs: parse_or(
+                &get,
+                "RATE_LIMIT_UPLOADS_REFILL_SECS",
+                NonZeroU64::new(10).unwrap(),
+                &mut errors,
+            ),
+        };
+        let max_file_mb: NonZeroU64 = parse_or(
+            &get,
+            "MAX_FILE_SIZE_MB",
+            NonZeroU64::new(20).unwrap(),
+            &mut errors,
+        );
+        let max_request_mb: NonZeroU64 = parse_or(
+            &get,
+            "MAX_REQUEST_SIZE_MB",
+            NonZeroU64::new(100).unwrap(),
+            &mut errors,
+        );
+        if max_file_mb > max_request_mb {
+            errors.push(format!(
+                "MAX_FILE_SIZE_MB ({max_file_mb}) must not be larger than MAX_REQUEST_SIZE_MB ({max_request_mb})"
+            ));
+        }
+        let upload_limits = UploadLimits {
+            max_files: parse_or(
+                &get,
+                "MAX_FILES_PER_REQUEST",
+                NonZeroUsize::new(20).unwrap(),
+                &mut errors,
+            )
+            .get(),
+            max_file_bytes: max_file_mb.get() * MB,
+            max_request_bytes: max_request_mb.get() * MB,
+        };
+        let job_limits = JobLimits {
+            max_concurrent: parse_or(
+                &get,
+                "MAX_CONCURRENT_JOBS",
+                NonZeroUsize::new(1).unwrap(),
+                &mut errors,
+            ),
+            queue_wait: Duration::from_secs(parse_or(
+                &get,
+                "JOB_QUEUE_WAIT_SECS",
+                15_u64,
+                &mut errors,
+            )),
+            timeout: Duration::from_secs(
+                parse_or(
+                    &get,
+                    "JOB_TIMEOUT_SECS",
+                    NonZeroU64::new(60).unwrap(),
+                    &mut errors,
+                )
+                .get(),
+            ),
+        };
+        let max_image_pixels = parse_or(
+            &get,
+            "MAX_IMAGE_PIXELS",
+            NonZeroU64::new(50_000_000).unwrap(),
+            &mut errors,
+        )
+        .get();
+        let temp_dir = non_empty(&get, "TEMP_DIR").map_or_else(env::temp_dir, PathBuf::from);
+
         let mut blocked_link_hosts: Vec<String> = short_link_base_url
             .as_ref()
             .and_then(|url| url.host_str())
@@ -130,6 +237,11 @@ impl Config {
                 blocked_link_hosts,
                 trust_proxy_headers,
                 links_rate_limit,
+                uploads_rate_limit,
+                upload_limits,
+                job_limits,
+                max_image_pixels,
+                temp_dir,
             })
         } else {
             Err(ConfigError(errors))
@@ -282,6 +394,62 @@ mod tests {
         assert!(!config.trust_proxy_headers);
         assert_eq!(config.links_rate_limit.burst.get(), 5);
         assert_eq!(config.links_rate_limit.refill_secs.get(), 6);
+        assert_eq!(config.uploads_rate_limit.burst.get(), 3);
+        assert_eq!(config.uploads_rate_limit.refill_secs.get(), 10);
+        assert_eq!(
+            config.upload_limits,
+            UploadLimits {
+                max_files: 20,
+                max_file_bytes: 20 * MB,
+                max_request_bytes: 100 * MB,
+            }
+        );
+        assert_eq!(config.job_limits.max_concurrent.get(), 1);
+        assert_eq!(config.job_limits.queue_wait, Duration::from_secs(15));
+        assert_eq!(config.job_limits.timeout, Duration::from_secs(60));
+        assert_eq!(config.max_image_pixels, 50_000_000);
+        assert_eq!(config.temp_dir, env::temp_dir());
+    }
+
+    #[test]
+    fn reads_upload_and_job_settings() {
+        let config = load(&with(&[
+            ("MAX_FILES_PER_REQUEST", "5"),
+            ("MAX_FILE_SIZE_MB", "2"),
+            ("MAX_REQUEST_SIZE_MB", "8"),
+            ("MAX_CONCURRENT_JOBS", "3"),
+            ("JOB_QUEUE_WAIT_SECS", "0"),
+            ("JOB_TIMEOUT_SECS", "30"),
+            ("TEMP_DIR", "/var/tmp/nexa"),
+        ]))
+        .expect("valid config");
+        assert_eq!(config.upload_limits.max_files, 5);
+        assert_eq!(config.upload_limits.max_file_bytes, 2 * MB);
+        assert_eq!(config.upload_limits.max_request_bytes, 8 * MB);
+        assert_eq!(config.job_limits.max_concurrent.get(), 3);
+        assert_eq!(config.job_limits.queue_wait, Duration::ZERO);
+        assert_eq!(config.job_limits.timeout, Duration::from_secs(30));
+        assert_eq!(config.temp_dir, PathBuf::from("/var/tmp/nexa"));
+    }
+
+    #[test]
+    fn rejects_impossible_upload_and_job_settings() {
+        let err = load(&with(&[
+            ("MAX_FILE_SIZE_MB", "200"),
+            ("MAX_FILES_PER_REQUEST", "0"),
+            ("MAX_CONCURRENT_JOBS", "0"),
+            ("JOB_TIMEOUT_SECS", "0"),
+        ]))
+        .expect_err("must fail");
+        let message = err.to_string();
+        for key in [
+            "MAX_FILE_SIZE_MB (200) must not be larger",
+            "MAX_FILES_PER_REQUEST",
+            "MAX_CONCURRENT_JOBS",
+            "JOB_TIMEOUT_SECS",
+        ] {
+            assert!(message.contains(key), "{key} missing from: {message}");
+        }
     }
 
     #[test]

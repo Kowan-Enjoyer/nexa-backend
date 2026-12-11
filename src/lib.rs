@@ -5,9 +5,11 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod http;
+pub mod jobs;
 pub mod state;
 pub mod telemetry;
 mod tools;
+pub mod upload;
 
 use axum::{Json, Router, routing::get};
 use serde_json::{Value, json};
