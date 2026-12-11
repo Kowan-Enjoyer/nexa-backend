@@ -6,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod http;
 pub mod jobs;
+pub mod qpdf;
 pub mod state;
 pub mod telemetry;
 mod tools;

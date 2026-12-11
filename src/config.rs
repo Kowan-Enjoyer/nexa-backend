@@ -79,6 +79,9 @@ pub struct Config {
     /// Where uploads are spooled, one `nexa-*` directory per request. Must be
     /// on disk, not tmpfs, or large uploads use RAM.
     pub temp_dir: PathBuf,
+    /// The qpdf program used to merge PDFs: a name looked up on `PATH`, or
+    /// a full path. Checked at startup.
+    pub qpdf_path: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -192,6 +195,8 @@ impl Config {
         )
         .get();
         let temp_dir = non_empty(&get, "TEMP_DIR").map_or_else(env::temp_dir, PathBuf::from);
+        let qpdf_path =
+            PathBuf::from(non_empty(&get, "QPDF_PATH").unwrap_or_else(|| "qpdf".to_owned()));
 
         let mut blocked_link_hosts: Vec<String> = short_link_base_url
             .as_ref()
@@ -242,6 +247,7 @@ impl Config {
                 job_limits,
                 max_image_pixels,
                 temp_dir,
+                qpdf_path,
             })
         } else {
             Err(ConfigError(errors))
@@ -409,6 +415,7 @@ mod tests {
         assert_eq!(config.job_limits.timeout, Duration::from_secs(60));
         assert_eq!(config.max_image_pixels, 50_000_000);
         assert_eq!(config.temp_dir, env::temp_dir());
+        assert_eq!(config.qpdf_path, PathBuf::from("qpdf"));
     }
 
     #[test]
@@ -421,6 +428,7 @@ mod tests {
             ("JOB_QUEUE_WAIT_SECS", "0"),
             ("JOB_TIMEOUT_SECS", "30"),
             ("TEMP_DIR", "/var/tmp/nexa"),
+            ("QPDF_PATH", "/opt/qpdf/bin/qpdf"),
         ]))
         .expect("valid config");
         assert_eq!(config.upload_limits.max_files, 5);
@@ -430,6 +438,7 @@ mod tests {
         assert_eq!(config.job_limits.queue_wait, Duration::ZERO);
         assert_eq!(config.job_limits.timeout, Duration::from_secs(30));
         assert_eq!(config.temp_dir, PathBuf::from("/var/tmp/nexa"));
+        assert_eq!(config.qpdf_path, PathBuf::from("/opt/qpdf/bin/qpdf"));
     }
 
     #[test]

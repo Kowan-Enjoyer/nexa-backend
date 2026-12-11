@@ -26,6 +26,7 @@ const OUTPUT_FILENAME: &str = "nexa-images.pdf";
 pub async fn from_images(State(state): State<AppState>, request: Request) -> AppResult<Response> {
     let started = Instant::now();
     let upload = upload::spool(&state, request, &RULES).await?;
+    let upload_ms = started.elapsed().as_millis() as u64;
     let names: Vec<Option<String>> = upload.files.iter().map(|f| f.name.clone()).collect();
     let input_bytes: u64 = upload.files.iter().map(|f| f.size).sum();
     let sources: Vec<SourceImage> = upload
@@ -42,6 +43,7 @@ pub async fn from_images(State(state): State<AppState>, request: Request) -> App
         .collect();
     let max_pixels = state.config.max_image_pixels;
 
+    let converting = Instant::now();
     // The upload moves into the job so its files outlive a timed-out request
     // until the conversion really stops.
     let result = state
@@ -53,12 +55,14 @@ pub async fn from_images(State(state): State<AppState>, request: Request) -> App
         })
         .await?;
     let pdf = result.map_err(|err| convert_error(err, &names, max_pixels))?;
+    let convert_ms = converting.elapsed().as_millis() as u64;
 
     tracing::info!(
         files = names.len(),
         input_bytes,
         output_bytes = pdf.len(),
-        elapsed_ms = started.elapsed().as_millis() as u64,
+        upload_ms,
+        convert_ms,
         "images converted to PDF"
     );
     Ok(pdf_response(pdf, OUTPUT_FILENAME))

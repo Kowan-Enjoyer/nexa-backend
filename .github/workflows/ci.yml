@@ -41,7 +41,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Tests check generated PDFs with qpdf, the same tool the merge feature uses.
+      # Merging PDFs runs qpdf, and the tests check generated PDFs with it.
       - name: Install qpdf
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf
 
